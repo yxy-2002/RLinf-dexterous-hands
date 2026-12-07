@@ -4,6 +4,7 @@
 import struct
 import time
 from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -116,6 +117,25 @@ def test_algorithm_config_needs_no_execution_backend(tmp_path):
     )
     cfg = load_config(config)
     assert make_retargeter(cfg).spec.action_dim == 6
+
+
+def test_mapping_config_is_copied_and_resolves_files_from_cwd(tmp_path, monkeypatch):
+    from rlinf_dexhand.pipeline import load_config
+
+    package = Path(__file__).parents[1] / "rlinf_dexhand"
+    default = package / "glove/psi_glove_driver/default_config.yaml"
+    (tmp_path / "clip.yaml").write_text(default.read_text())
+    monkeypatch.chdir(tmp_path)
+    source = {
+        "glove": {"type": "psiglove_1", "side": "left"},
+        "retargeting": {"type": "channel_linear", "calibration_file": "clip.yaml"},
+        "hand": {"type": "ruiyanhand", "side": "left"},
+    }
+    cfg = load_config(source)
+    assert cfg["retargeting"]["calibration_file"] == str(tmp_path / "clip.yaml")
+    assert source["retargeting"]["calibration_file"] == "clip.yaml"
+    with pytest.raises(ValueError, match="Missing hand"):
+        load_config({"glove": {}, "retargeting": {}})
 
 
 def test_core_has_no_collection_or_display_dependencies():

@@ -6,6 +6,9 @@
 - Glove-to-hand pipeline (`rlinf_dexhand.pipeline`): `PSIGloveDriver` for the
   21-channel `psiglove_1` and 22-channel `psiglove_2` frame layouts, and
   `channel_linear` retargeting to the Ruiyan hand.
+- `load_config` also accepts an already-loaded mapping with the `glove`,
+  `retargeting` and `hand` sections. The mapping is copied, and relative
+  `*_file` paths in it resolve against the working directory.
 - Example `psiglove_1` and `psiglove_2` Ruiyan pipeline configs, with
   reference `psiglove_2` calibration, shipped with the package and loadable
   as `builtin:psiglove_1_ruiyan_left` and `builtin:psiglove_2_ruiyan_left`.

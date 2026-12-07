@@ -3,6 +3,7 @@
 
 """Validated factories and a single-device teleoperation pipeline."""
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
@@ -41,18 +42,26 @@ def resolve_config_path(path):
 def load_config(path):
     """Load a pipeline, resolving relative ``*_file`` paths against its YAML.
 
-    ``path`` is a YAML file path, or ``builtin:<name>`` for a config bundled
-    with the package (see :func:`bundled_configs`).
+    ``path`` is a YAML file path, ``builtin:<name>`` for a config bundled
+    with the package (see :func:`bundled_configs`), or a mapping with the
+    ``glove``, ``retargeting`` and ``hand`` sections. A mapping is copied, and
+    its relative ``*_file`` paths are resolved against the working directory.
     """
-    path = resolve_config_path(path).resolve()
-    cfg = yaml.safe_load(path.read_text())
+    if isinstance(path, Mapping):
+        cfg = {str(key): value for key, value in path.items()}
+        base = Path.cwd()
+    else:
+        path = resolve_config_path(path).resolve()
+        cfg = yaml.safe_load(path.read_text())
+        base = path.parent
     for section in ("glove", "retargeting", "hand"):
         if section not in cfg:
             raise ValueError(f"Missing {section}")
     for section in ("glove", "retargeting", "hand"):
+        cfg[section] = {str(key): value for key, value in cfg[section].items()}
         for key, value in cfg[section].items():
             if key.endswith("_file") and value:
-                cfg[section][key] = str((path.parent / value).resolve())
+                cfg[section][key] = str((base / value).resolve())
     validate_config(cfg)
     return cfg
 

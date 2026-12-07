@@ -103,6 +103,9 @@ finally:
     expert.close()
 ```
 
+`pipeline_config` also accepts a config mapping, such as one already returned by
+`load_config`.
+
 - Read timeouts, truncated frames, bad headers and CRC errors drop the frame
   and keep the last valid target. Bad frames never reach the retargeter.
 - If no valid frame arrives within `startup_timeout` seconds (default 3),
