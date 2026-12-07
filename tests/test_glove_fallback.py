@@ -57,9 +57,14 @@ def reader(monkeypatch, tmp_path):
 
         def __init__(self, *args):
             self.inputs = []
+            self.events = []
+
+        def reset(self):
+            self.events.append("reset")
 
         def update(self, sample):
             self.inputs.append(sample)
+            self.events.append(sample)
             if sample == "bad mapping":
                 raise ValueError("mapping invalid")
             return sample
@@ -340,6 +345,23 @@ def test_serial_disconnect_reopens_and_advances_generation(reader, monkeypatch):
     state = expert.get_state()
     assert state.target is second and state.generation == old.generation + 1
     assert expert.driver.starts == 2
+
+
+def test_new_generation_resets_retargeter_before_first_frame(reader, monkeypatch):
+    monkeypatch.setattr(module.GloveExpert, "RECONNECT_DELAY_S", 0.03)
+    expert = reader()
+    first, second, third = target(1), target(2), target(3)
+    expert.driver.items.put(first)
+    expert.get_target()
+    expert.driver.items.put(second)
+    wait_for(lambda: expert.latest is second)
+    # Frames within one generation keep the filter history.
+    assert expert.retargeter.events == ["reset", first, second]
+    expert.driver.items.put(serial.SerialException("USB removed"))
+    wait_for(lambda: not expert.get_state().connected)
+    expert.driver.items.put(third)
+    wait_for(lambda: expert.latest is third)
+    assert expert.retargeter.events[-2:] == ["reset", third]
 
 
 def test_stale_target_gates_input_and_recovery_changes_epoch(reader):

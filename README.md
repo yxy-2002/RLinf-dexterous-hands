@@ -109,7 +109,9 @@ finally:
   `get_target()` raises instead of returning zeros.
 - `get_state()` reports `connected=False` after a serial disconnect or when no
   fresh frame has arrived for 0.5 s. The `generation` counter increases after
-  recovery, so callers can re-arm teleoperation. Safe teleoperation should use
+  recovery, so callers can re-arm teleoperation. The retargeter's filter state
+  is reset before the first frame of each generation, so identical readings
+  give identical targets across a reconnect. Safe teleoperation should use
   `get_state()`, not the cached `get_target()`.
 - Serial I/O errors close the port and retry once per second. Mapping errors
   and CRC-valid frames with the wrong channel count are fatal.

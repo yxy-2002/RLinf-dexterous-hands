@@ -138,6 +138,20 @@ class GloveExpert:
                     self.stop.wait(self.RECONNECT_DELAY_S)
                     continue
                 else:
+                    with self.condition:
+                        # A connection epoch also changes after a stale interval,
+                        # so consumers re-arm even if they missed the outage.
+                        new_generation = (
+                            not self._connected
+                            or self._last_success is None
+                            or time.monotonic() - self._last_success
+                            > self.STALE_TIMEOUT_S
+                        )
+                    if new_generation:
+                        # Filter history from the previous epoch would make
+                        # identical readings map to different targets, which a
+                        # consumer rebaselining on this frame reads as motion.
+                        self.retargeter.reset()
                     # Mapping errors are fatal, not communication failures.
                     target = self.retargeter.update(sample)
                     with self.condition:
@@ -148,14 +162,7 @@ class GloveExpert:
                                 self.driver.port,
                                 self._failures,
                             )
-                        # A connection epoch also changes after a stale interval,
-                        # so consumers re-arm even if they missed the outage.
-                        if (
-                            not self._connected
-                            or self._last_success is None
-                            or time.monotonic() - self._last_success
-                            > self.STALE_TIMEOUT_S
-                        ):
+                        if new_generation:
                             self._generation += 1
                         self._connected = True
                         self.latest = target

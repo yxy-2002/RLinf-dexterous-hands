@@ -10,8 +10,9 @@
   reference `psiglove_2` calibration, shipped with the package and loadable
   as `builtin:psiglove_1_ruiyan_left` and `builtin:psiglove_2_ruiyan_left`.
 - `GloveExpert(pipeline_config=...)`: background reader that drops bad frames,
-  keeps the last valid target, reconnects after serial errors and reports
-  health through `get_state()`.
+  keeps the last valid target, reconnects after serial errors (resetting the
+  retargeter's filter state for each new generation) and reports health
+  through `get_state()`.
 - Ruiyan feedback aligned by motor ID, with `feedback_valid`,
   `missing_motor_ids`, `stale_motor_ids` and per-motor feedback ages in
   `get_detailed_state()`, plus the `command_interval_s` option.
