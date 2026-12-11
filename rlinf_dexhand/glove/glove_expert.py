@@ -141,12 +141,7 @@ class GloveExpert:
                     with self.condition:
                         # A connection epoch also changes after a stale interval,
                         # so consumers re-arm even if they missed the outage.
-                        new_generation = (
-                            not self._connected
-                            or self._last_success is None
-                            or time.monotonic() - self._last_success
-                            > self.STALE_TIMEOUT_S
-                        )
+                        new_generation = not self._fresh_locked()
                     if new_generation:
                         # Filter history from the previous epoch would make
                         # identical readings map to different targets, which a
@@ -155,21 +150,11 @@ class GloveExpert:
                     # Mapping errors are fatal, not communication failures.
                     target = self.retargeter.update(sample)
                     with self.condition:
-                        if self._degraded:
-                            logger.info(
-                                "Glove acquisition recovered: port=%s "
-                                "consecutive_failures=%d",
-                                self.driver.port,
-                                self._failures,
-                            )
-                        if new_generation:
-                            self._generation += 1
-                        self._connected = True
-                        self.latest = target
-                        self._last_success = time.monotonic()
-                        self._failures = 0
-                        self._degraded = False
-                        self.condition.notify_all()
+                        # If mapping outlasted the stale timeout, readers may
+                        # already have seen a disconnect. Drop this sample; the
+                        # next frame opens a new generation from a reset mapper.
+                        if new_generation or self._fresh_locked():
+                            self._publish_locked(target, new_generation)
                 self.stop.wait(max(0, 1 / self.frequency - (time.monotonic() - begin)))
         except Exception as exc:
             self._set_error(exc)
@@ -178,6 +163,33 @@ class GloveExpert:
                 self.driver.close()
             except Exception as exc:
                 self._set_error(exc)
+
+    def _fresh_locked(self) -> bool:
+        """Whether ``get_state`` would report a live link; caller holds the lock."""
+        return (
+            self._connected
+            and not self.stop.is_set()
+            and self.thread.is_alive()
+            and self.latest is not None
+            and time.monotonic() - self._last_success <= self.STALE_TIMEOUT_S
+            and 0 <= time.time() - self.latest.timestamp <= self.STALE_TIMEOUT_S
+        )
+
+    def _publish_locked(self, target: HandTarget, new_generation: bool) -> None:
+        if self._degraded:
+            logger.info(
+                "Glove acquisition recovered: port=%s consecutive_failures=%d",
+                self.driver.port,
+                self._failures,
+            )
+        if new_generation:
+            self._generation += 1
+        self._connected = True
+        self.latest = target
+        self._last_success = time.monotonic()
+        self._failures = 0
+        self._degraded = False
+        self.condition.notify_all()
 
     def _set_error(self, exc: Exception) -> None:
         with self.condition:
@@ -211,15 +223,7 @@ class GloveExpert:
         with self.condition:
             if self.error is not None:
                 raise RuntimeError("Glove acquisition failed") from self.error
-            connected = (
-                self._connected
-                and not self.stop.is_set()
-                and self.thread.is_alive()
-                and self.latest is not None
-                and time.monotonic() - self._last_success <= self.STALE_TIMEOUT_S
-                and 0 <= time.time() - self.latest.timestamp <= self.STALE_TIMEOUT_S
-            )
-            return GloveState(self.latest, connected, self._generation)
+            return GloveState(self.latest, self._fresh_locked(), self._generation)
 
     def get_angles(self):
         return np.asarray(self.get_target().values).copy()

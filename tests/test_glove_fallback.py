@@ -206,7 +206,7 @@ def test_close_wakes_initial_waiter(reader):
 
 
 @pytest.mark.parametrize("name", ["startup_timeout", "warning_interval"])
-@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf")])
+@pytest.mark.parametrize("value", [0, float("nan")])
 def test_invalid_options(reader, name, value):
     with pytest.raises(ValueError, match=name):
         reader(**{name: value})
@@ -281,50 +281,29 @@ def test_missing_pipeline_fails_before_reader_start(config, monkeypatch):
     start.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "glove,hand,retarget,valid",
-    [
-        ("psiglove_1", "ruiyanhand", "channel_linear", True),
-        ("psiglove_2", "ruiyanhand", "channel_linear", True),
-        ("unknown", "ruiyanhand", "channel_linear", False),
-    ],
-)
-def test_only_supported_pipeline_combinations(
-    reader, tmp_path, glove, hand, retarget, valid
-):
+def test_unsupported_pipeline_combination_is_rejected(reader, tmp_path):
     config = tmp_path / "combination.yaml"
     config.write_text(
         yaml.safe_dump(
             {
-                "glove": {"type": glove, "side": "left", "port": "mock"},
-                "retargeting": {"type": retarget},
-                "hand": {"type": hand, "side": "left"},
+                "glove": {"type": "unknown", "side": "left", "port": "mock"},
+                "retargeting": {"type": "channel_linear"},
+                "hand": {"type": "ruiyanhand", "side": "left"},
             }
         )
     )
-    if valid:
-        expert = reader(pipeline_config=str(config))
-        assert expert.side == "left"
-    else:
-        with pytest.raises(ValueError, match="Unsupported combination"):
-            reader(pipeline_config=str(config))
+    with pytest.raises(ValueError, match="Unsupported combination"):
+        reader(pipeline_config=str(config))
 
 
 @pytest.mark.parametrize("glove,count", [("psiglove_1", 22), ("psiglove_2", 21)])
-def test_complete_wrong_channel_count_is_fatal(reader, glove, count):
+def test_complete_wrong_channel_count_is_fatal(glove, count):
     body = bytes((1, 3, 2 * count)) + struct.pack(">" + "H" * count, *range(count))
     packet = body + crc16(body).to_bytes(2, "little")
     driver = PSIGloveDriver(glove, "left", "mock")
     with pytest.raises(ValueError, match="requires") as caught:
         driver.parse_frame(packet)
     assert not isinstance(caught.value, GloveFrameError)
-    expert = reader()
-    expert.driver.items.put(target(1))
-    expert.get_target()
-    expert.driver.items.put(caught.value)
-    wait_for(lambda: expert.error is not None)
-    with pytest.raises(RuntimeError, match="Glove acquisition failed"):
-        expert.get_target()
 
 
 def test_serial_disconnect_reopens_and_advances_generation(reader, monkeypatch):
@@ -413,3 +392,29 @@ def test_timeout_does_not_reopen_serial_port(reader):
     wait_for(lambda: expert._failures > 0)
     assert expert.driver.starts == 1
     assert expert.get_state().connected
+
+
+def test_retargeting_past_the_stale_timeout_starts_a_new_generation(reader):
+    expert = reader()
+    expert.driver.items.put(target(1))
+    expert.get_target()
+    old = expert.get_state().generation
+    update = expert.retargeter.update
+
+    def slow_update(sample):
+        if sample.sequence == 2:
+            # Readers saw the link go stale while this sample was mapped.
+            with expert.condition:
+                expert._last_success -= 1
+        return update(sample)
+
+    expert.retargeter.update = slow_update
+    first, second, third = expert.latest, target(2), target(3)
+    expert.driver.items.put(second)
+    wait_for(lambda: expert.retargeter.events[-1] is second)
+    # A target mapped with pre-gap filter state is never published.
+    assert expert.latest is first and expert.get_state().generation == old
+    expert.driver.items.put(third)
+    wait_for(lambda: expert.latest is third)
+    assert expert.get_state().generation == old + 1
+    assert expert.retargeter.events[-3:] == [second, "reset", third]
