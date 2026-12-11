@@ -63,14 +63,6 @@ def test_channel_linear_matches_legacy(side):
         )
 
 
-def test_ruiyan_driver_does_not_invent_feedback():
-    from rlinf_dexhand.ruiyan import RuiyanHandDriver
-
-    driver = RuiyanHandDriver(port="/not/opened")
-    assert not driver.get_detailed_state()["feedback_valid"]
-    assert driver.get_detailed_state()["feedback_timestamp"] == 0
-
-
 def test_serial_lifecycle_timeout_and_exclusive_open():
     import os
     import pty

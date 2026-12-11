@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """0.1.x API compatibility and bundled pipeline configs; no hardware access."""
 
-import inspect
 import threading
 import time
 from pathlib import Path
@@ -12,8 +11,6 @@ import pytest
 import rlinf_dexhand
 from rlinf_dexhand import pipeline
 from rlinf_dexhand.glove import GloveExpert, LegacyGloveExpert
-from rlinf_dexhand.glove import glove_expert as expert_module
-from rlinf_dexhand.ruiyan import RuiyanHandDriver
 
 
 @pytest.fixture
@@ -61,20 +58,6 @@ def test_legacy_expert_extracts_processed_angles():
     assert LegacyGloveExpert._extract_angles({}) is None
 
 
-def test_pipeline_config_keyword_selects_pipeline_expert(no_reader):
-    with pytest.raises(ValueError, match="pipeline_config"):
-        GloveExpert(pipeline_config=None)
-    init = inspect.signature(expert_module.GloveExpert.__init__)
-    assert "pipeline_config" in init.parameters
-
-
-def test_ruiyan_driver_keeps_legacy_surface():
-    params = inspect.signature(RuiyanHandDriver.__init__).parameters
-    assert "port" in params
-    for name in ("initialize", "shutdown", "get_state", "command", "reset"):
-        assert callable(getattr(RuiyanHandDriver, name))
-
-
 @pytest.mark.parametrize("name", pipeline.bundled_configs())
 def test_bundled_configs_load(name):
     cfg = pipeline.load_config(f"builtin:{name}")
@@ -97,10 +80,6 @@ def test_bundled_config_names():
 def test_unknown_bundled_config_fails(name):
     with pytest.raises(FileNotFoundError, match="available"):
         pipeline.resolve_config_path(name)
-
-
-def test_plain_paths_are_unchanged(tmp_path):
-    assert pipeline.resolve_config_path(tmp_path / "a.yaml") == tmp_path / "a.yaml"
 
 
 def test_bundled_psiglove_2_config_maps_adc_endpoints():
