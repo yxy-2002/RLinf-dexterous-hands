@@ -231,6 +231,12 @@ class RuiyanHandDriver:
         self._port = port
         self._baudrate = baudrate
         self._motor_ids = list(motor_ids)
+        if len(self._motor_ids) != self.NUM_DOFS or len(set(self._motor_ids)) != (
+            self.NUM_DOFS
+        ):
+            raise ValueError(
+                f"motor_ids must be {self.NUM_DOFS} distinct IDs, got {motor_ids!r}"
+            )
         self._default_velocity = default_velocity
         self._default_current = default_current
         self._default_state = np.array(
@@ -260,6 +266,16 @@ class RuiyanHandDriver:
 
     def initialize(self) -> None:
         """Open the serial port and start the background control loop."""
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError(
+                "RuiyanHandDriver polling thread from the previous connection "
+                "is still running; refusing to reopen the port"
+            )
+        with self._lock:
+            # Feedback from a previous connection must not validate this one.
+            self._motor_feedback_ns[:] = 0
+            self._feedback_timestamp = 0.0
+            self._missing_motor_ids = set(self._motor_ids)
         self._link = _SerialLink(port=self._port, baudrate=self._baudrate)
         self._link.connect()
         self._start_loop()
@@ -358,33 +374,42 @@ class RuiyanHandDriver:
     def _start_loop(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
-        self._stop_event.clear()
-        self._thread = threading.Thread(target=self._loop_task, daemon=True)
+        # Each thread owns its stop event, so a new start cannot revive an
+        # older thread that has not exited yet.
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(
+            target=self._loop_task, args=(self._stop_event,), daemon=True
+        )
         self._thread.start()
 
     def _stop_loop(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             self._stop_event.set()
             self._thread.join(timeout=2.0)
-            self._thread = None
+            if self._thread.is_alive():
+                # Keep the handle so initialize() refuses a second poller.
+                logger.warning("RuiyanHandDriver polling thread did not exit in 2 s.")
+                return
+        self._thread = None
 
-    def _loop_task(self) -> None:
+    def _loop_task(self, stop_event: threading.Event) -> None:
         """Continuously poll motor states at ~200 Hz."""
-        while not self._stop_event.is_set():
+        while not stop_event.is_set():
             start = time.time()
             try:
-                self._poll_state()
+                self._poll_state(stop_event)
             except Exception as e:
                 logger.warning(f"RuiyanHandDriver poll error: {e}")
             elapsed = time.time() - start
-            time.sleep(max(0.0, 1.0 / 200.0 - elapsed))
+            stop_event.wait(max(0.0, 1.0 / 200.0 - elapsed))
 
-    def _poll_state(self) -> None:
+    def _poll_state(self, stop_event: Optional[threading.Event] = None) -> None:
         """Send current targets and read back motor states."""
         with self._lock:
             targets = self._target_positions.copy()
 
-        self._send_targets(targets)
+        if not self._send_targets(targets, stop_event):
+            return
         responses = self._link.read_responses(len(self._motor_ids))
 
         index_by_id = {motor_id: i for i, motor_id in enumerate(self._motor_ids)}
@@ -418,8 +443,10 @@ class RuiyanHandDriver:
                 self._current_statuses[index] = int(resp.status)
             self._feedback_timestamp = time.time()
 
-    def _send_targets(self, targets: np.ndarray) -> None:
-        """Write target positions to all motors."""
+    def _send_targets(
+        self, targets: np.ndarray, stop_event: Optional[threading.Event] = None
+    ) -> bool:
+        """Write target positions to all motors; False if stopped midway."""
         raw_positions = (targets * self._POS_RAW_SCALE).astype(int)
         for idx, motor_id in enumerate(self._motor_ids):
             self._link.send_command(
@@ -430,4 +457,8 @@ class RuiyanHandDriver:
                 current=self._default_current,
             )
             if self._command_interval_s:
-                time.sleep(self._command_interval_s)
+                if stop_event is None:
+                    time.sleep(self._command_interval_s)
+                elif stop_event.wait(self._command_interval_s):
+                    return False
+        return True

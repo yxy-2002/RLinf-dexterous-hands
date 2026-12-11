@@ -3,6 +3,8 @@
 
 """Motor feedback must follow configured IDs rather than serial arrival order."""
 
+import threading
+import time
 from unittest.mock import Mock
 
 import numpy as np
@@ -138,16 +140,6 @@ def test_default_send_pacing(monkeypatch):
     sleep.assert_called_with(0.001)
 
 
-def test_feedback_ages_preserve_missing_motors():
-    driver = RuiyanHandDriver(command_interval_s=0)
-    driver._link = Mock()
-    driver._link.read_responses.return_value = [response(1)]
-    driver._poll_state()
-    ages = driver.get_detailed_state()["feedback_age_s_by_motor"]
-    assert ages[0] >= 0
-    assert ages[1:] == [None] * 5
-
-
 def test_feedback_timeout_is_per_motor_and_monotonic():
     from unittest.mock import patch
 
@@ -172,8 +164,89 @@ def test_feedback_timeout_is_per_motor_and_monotonic():
 def test_never_received_motor_is_invalid():
     driver = RuiyanHandDriver(command_interval_s=0)
     driver._link = Mock()
-    driver._link.read_responses.return_value = [response(i) for i in range(1, 6)]
+    driver._link.read_responses.return_value = [response(1)]
     driver._poll_state()
     state = driver.get_detailed_state()
     assert not state["feedback_valid"]
-    assert state["stale_motor_ids"] == [6]
+    assert state["stale_motor_ids"] == [2, 3, 4, 5, 6]
+    assert state["feedback_age_s_by_motor"][0] >= 0
+    assert state["feedback_age_s_by_motor"][1:] == [None] * 5
+
+
+class _QuietLink:
+    """A serial link whose motors never reply."""
+
+    instances = []
+
+    def __init__(self, port, baudrate):
+        self.sent = threading.Event()
+        _QuietLink.instances.append(self)
+
+    def connect(self):
+        pass
+
+    def disconnect(self):
+        pass
+
+    def send_command(self, **kwargs):
+        self.sent.set()
+
+    def read_responses(self, count):
+        return []
+
+
+@pytest.fixture
+def quiet_link(monkeypatch):
+    from rlinf_dexhand.ruiyan import ruiyan_hand_driver as module
+
+    _QuietLink.instances.clear()
+    monkeypatch.setattr(module, "_SerialLink", _QuietLink)
+    return _QuietLink.instances
+
+
+def test_reopen_does_not_reuse_feedback_from_the_previous_connection(quiet_link):
+    driver = RuiyanHandDriver(command_interval_s=0)
+    driver._link = Mock()
+    driver._link.read_responses.return_value = [response(i) for i in range(1, 7)]
+    driver._poll_state()
+    assert driver.get_detailed_state()["feedback_valid"]
+    driver.initialize()
+    try:
+        state = driver.get_detailed_state()
+        assert not state["feedback_valid"]
+        assert state["stale_motor_ids"] == [1, 2, 3, 4, 5, 6]
+        assert state["feedback_timestamp"] == 0.0
+    finally:
+        driver.shutdown()
+
+
+@pytest.mark.parametrize("ids", [(1, 2, 3), (1, 1, 2, 3, 4, 5)])
+def test_motor_ids_must_be_six_distinct_ids(ids):
+    with pytest.raises(ValueError, match="motor_ids"):
+        RuiyanHandDriver(motor_ids=ids)
+
+
+def test_shutdown_interrupts_paced_writes(quiet_link):
+    driver = RuiyanHandDriver(command_interval_s=0.5)
+    driver.initialize()
+    assert quiet_link[-1].sent.wait(2)
+    thread = driver._thread
+    begin = time.monotonic()
+    driver.shutdown()
+    assert time.monotonic() - begin < 1.0
+    assert not thread.is_alive()
+
+
+def test_reopen_refuses_while_the_old_poller_is_alive(quiet_link):
+    release = threading.Event()
+    stuck = threading.Thread(target=release.wait, daemon=True)
+    stuck.start()
+    driver = RuiyanHandDriver(command_interval_s=0)
+    driver._thread = stuck
+    try:
+        with pytest.raises(RuntimeError, match="still running"):
+            driver.initialize()
+        assert not quiet_link
+    finally:
+        release.set()
+        stuck.join()
